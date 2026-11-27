@@ -59,6 +59,20 @@ export const ajukanIzinPA = async (req: Request, res: Response, next: NextFuncti
 
     const internal = isAsalInternal(targetKegiatan.asal);
 
+    if (targetKegiatan.deletedAt) {
+      return res.status(404).json({
+        success: false,
+        message: 'Kegiatan tidak ditemukan atau sudah dihapus.',
+      });
+    }
+
+    if (targetKegiatan.tanpaPersetujuanPa) {
+      return res.status(400).json({
+        success: false,
+        message: 'Kegiatan ini tidak memerlukan izin Dosen PA.',
+      });
+    }
+
     if (!internal) {
       if (targetKegiatan.status !== 'disetujui' && targetKegiatan.status !== 'terpublikasi') {
         return res.status(400).json({
@@ -83,10 +97,22 @@ export const ajukanIzinPA = async (req: Request, res: Response, next: NextFuncti
         }
       }
     } else {
-      if (!targetPartisipasi) {
+      if (!['disetujui', 'terpublikasi', 'berlangsung', 'selesai'].includes(targetKegiatan.status)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Kegiatan internal belum disetujui, tidak dapat mengajukan izin PA.',
+        });
+      }
+      if (!targetPartisipasi || targetPartisipasi.status === 'dibatalkan') {
         return res.status(400).json({
           success: false,
           message: 'Anda belum terdaftar sebagai peserta kegiatan ini',
+        });
+      }
+      if (targetPartisipasi.status === 'tidak_hadir' || targetPartisipasi.kehadiran === false) {
+        return res.status(400).json({
+          success: false,
+          message: 'Tidak dapat mengajukan izin PA karena status kehadiran Anda Tidak Hadir.',
         });
       }
       // Kehadiran & peran boleh belum diisi — auto-claim menunggu keduanya + izin PA
@@ -112,10 +138,12 @@ export const ajukanIzinPA = async (req: Request, res: Response, next: NextFuncti
           throw new Error('Izin PA untuk kegiatan ini sudah diajukan dan sedang menunggu keputusan Dosen PA');
         }
 
-        partisipasi = await tx.partisipasi.update({
-          where: { id: partisipasi.id },
-          data: { status: 'menunggu_izin_pa' }
-        });
+        if (partisipasi.status !== 'hadir') {
+          partisipasi = await tx.partisipasi.update({
+            where: { id: partisipasi.id },
+            data: { status: 'menunggu_izin_pa' }
+          });
+        }
       } else if (!partisipasi) {
         partisipasi = await tx.partisipasi.create({
           data: {
@@ -125,10 +153,12 @@ export const ajukanIzinPA = async (req: Request, res: Response, next: NextFuncti
           }
         });
       } else {
-        partisipasi = await tx.partisipasi.update({
-          where: { id: partisipasi.id },
-          data: { status: 'menunggu_izin_pa' }
-        });
+        if (partisipasi.status !== 'hadir') {
+          partisipasi = await tx.partisipasi.update({
+            where: { id: partisipasi.id },
+            data: { status: 'menunggu_izin_pa' }
+          });
+        }
       }
 
       const usedPeranId = internal

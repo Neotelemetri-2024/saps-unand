@@ -493,6 +493,8 @@ model Kegiatan {
   penyelenggaraExt   String?        @map("penyelenggara_ext") @db.VarChar(200)
   linkPenyelenggara  String?        @map("link_penyelenggara") @db.VarChar(255)
   emailPenyelenggara String?        @map("email_penyelenggara") @db.VarChar(255)
+  linkPendaftaran    String?        @map("link_pendaftaran") @db.VarChar(500)
+  flyerUrl           String?        @map("flyer_url") @db.VarChar(500)
   kurikulumId        Int?           @map("kurikulum_id") // legacy/default; settlement mengikuti kurikulum mahasiswa
   tanpaPersetujuanPa Boolean        @default(false) @map("tanpa_persetujuan_pa")
   dibuatOleh      BigInt         @map("dibuat_oleh")

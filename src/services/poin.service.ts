@@ -54,6 +54,20 @@ export async function cairkanPoinPartisipasi(
     return { claimed: false, reason: 'Partisipasi tidak ditemukan' };
   }
 
+  // Cek partisipasi tidak dibatalkan
+  if (partisipasi.status === 'dibatalkan') {
+    return { claimed: false, reason: 'Partisipasi telah dibatalkan' };
+  }
+
+  // Cek kegiatan masih aktif dan telah lolos verifikasi/approval
+  const allowedKegiatanStatuses = ['disetujui', 'terpublikasi', 'berlangsung', 'selesai'];
+  if (partisipasi.kegiatan.deletedAt || !allowedKegiatanStatuses.includes(partisipasi.kegiatan.status)) {
+    return {
+      claimed: false,
+      reason: `Kegiatan berstatus '${partisipasi.kegiatan.status}' belum memenuhi syarat pencairan poin`,
+    };
+  }
+
   // Cek apakah sudah pernah sah
   if (partisipasi.klaimPoin?.perolehanPoin && partisipasi.klaimPoin.perolehanPoin.status === 'sah') {
     return { 

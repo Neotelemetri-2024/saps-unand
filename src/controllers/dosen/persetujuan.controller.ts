@@ -105,12 +105,12 @@ export const putuskanIzinPABulk = async (req: Request, res: Response, next: Next
     });
 
     const invalid = izinList.find(
-      (izin) => izin.dosenPaId !== dosenPaId || izin.status !== 'diajukan'
+      (izin) => izin.dosenPaId !== dosenPaId || izin.status !== 'diajukan' || izin.partisipasi.status === 'dibatalkan'
     );
     if (izinList.length !== ids.length || invalid) {
       return res.status(403).json({
         success: false,
-        message: 'Beberapa izin tidak valid, bukan milik Anda, atau bukan berstatus Diajukan.',
+        message: 'Beberapa izin tidak valid, bukan milik Anda, partisipasi dibatalkan, atau bukan berstatus Diajukan.',
       });
     }
 
@@ -119,10 +119,15 @@ export const putuskanIzinPABulk = async (req: Request, res: Response, next: Next
         where: { id: { in: ids } },
         data: { status: 'disetujui', decidedAt: new Date() },
       });
-      await tx.partisipasi.updateMany({
-        where: { id: { in: izinList.map((izin) => izin.partisipasiId) } },
-        data: { status: 'disetujui_pa' as any },
-      });
+      const partisipasiIdsToUpdate = izinList
+        .filter((izin) => izin.partisipasi.status !== 'hadir')
+        .map((izin) => izin.partisipasiId);
+      if (partisipasiIdsToUpdate.length > 0) {
+        await tx.partisipasi.updateMany({
+          where: { id: { in: partisipasiIdsToUpdate } },
+          data: { status: 'disetujui_pa' as any },
+        });
+      }
       for (const izin of izinList) {
         await tx.notifikasi.create({
           data: {
@@ -195,6 +200,18 @@ export const putuskanIzinPA = async (req: Request, res: Response, next: NextFunc
     if (izin.dosenPaId !== dosenPaId) {
       return res.status(403).json({ success: false, message: 'Izin ini bukan untuk Anda' });
     }
+    if (izin.status !== 'diajukan') {
+      return res.status(400).json({
+        success: false,
+        message: `Izin PA sudah berstatus '${izin.status}' dan tidak dapat diputuskan ulang.`,
+      });
+    }
+    if (izin.partisipasi.status === 'dibatalkan') {
+      return res.status(400).json({
+        success: false,
+        message: 'Partisipasi mahasiswa pada kegiatan ini sudah dibatalkan.',
+      });
+    }
     if ((body.status === 'ditolak' || body.status === 'revisi') && !body.alasan) {
       return res.status(400).json({ success: false, message: 'Alasan penolakan/revisi wajib diisi' });
     }
@@ -209,14 +226,16 @@ export const putuskanIzinPA = async (req: Request, res: Response, next: NextFunc
         },
       });
 
-      let statusPartisipasi = 'disetujui_pa';
-      if (body.status === 'ditolak') statusPartisipasi = 'ditolak_pa';
-      if (body.status === 'revisi') statusPartisipasi = 'revisi_pa';
+      if (izin.partisipasi.status !== 'hadir') {
+        let statusPartisipasi = 'disetujui_pa';
+        if (body.status === 'ditolak') statusPartisipasi = 'ditolak_pa';
+        if (body.status === 'revisi') statusPartisipasi = 'revisi_pa';
 
-      await tx.partisipasi.update({
-        where: { id: izin.partisipasiId },
-        data: { status: statusPartisipasi as any },
-      });
+        await tx.partisipasi.update({
+          where: { id: izin.partisipasiId },
+          data: { status: statusPartisipasi as any },
+        });
+      }
 
       return updated;
     });
@@ -313,7 +332,21 @@ export const createSaranPA = async (req: Request, res: Response, next: NextFunct
 // GET /api/dosen/saran?mahasiswaId=X — Daftar saran PA
 export const getSaranPA = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const dosenPaId = BigInt(req.user!.id);
+    if (!req.query.mahasiswaId) {
+      return res.status(400).json({ success: false, message: 'Parameter mahasiswaId wajib diisi' });
+    }
     const mahasiswaId = BigInt(req.query.mahasiswaId as string);
+
+    // Verifikasi relasi bimbingan (tutup IDOR baca saran mahasiswa lain)
+    const mahasiswa = await prisma.mahasiswa.findUnique({
+      where: { userId: mahasiswaId },
+      select: { dosenPaId: true },
+    });
+    if (!mahasiswa || mahasiswa.dosenPaId !== dosenPaId) {
+      return res.status(403).json({ success: false, message: 'Bukan mahasiswa bimbingan Anda' });
+    }
+
     const data = await prisma.saranPA.findMany({
       where: { mahasiswaId },
       include: {

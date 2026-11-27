@@ -510,7 +510,8 @@ export const getRiwayatKegiatanInternal = async (req: Request, res: Response, ne
     const { search, kategoriId, kehadiran, tahun } = req.query;
 
     const whereKegiatan: any = {
-      asal: { in: ['kurikuler_ukm', 'kurikuler_ukmf', 'universitas'] }
+      asal: { in: ['kurikuler_ukm', 'kurikuler_ukmf', 'universitas'] },
+      deletedAt: null,
     };
 
     if (search) {
@@ -527,6 +528,7 @@ export const getRiwayatKegiatanInternal = async (req: Request, res: Response, ne
 
     const where: any = {
       mahasiswaId: BigInt(userId),
+      status: { not: 'dibatalkan' },
       kegiatan: whereKegiatan
     };
 

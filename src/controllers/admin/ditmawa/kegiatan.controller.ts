@@ -6,6 +6,28 @@ import { NotifikasiService } from '../../../services/notifikasi.service';
 import { assertAlokasiCoversActiveKurikulum, resolveKurikulumMahasiswa, CurriculumResolutionError } from '../../../services/kurikulumResolver.service';
 
 // ==================== VALIDASI ====================
+const optionalUrlField = z
+  .string()
+  .trim()
+  .max(500, 'URL maksimal 500 karakter')
+  .refine(
+    (v) => v === '' || /^https?:\/\/.+/i.test(v),
+    'Link pendaftaran harus berupa URL valid yang diawali http:// atau https://'
+  )
+  .optional()
+  .nullable();
+
+const optionalFlyerUrlField = z
+  .string()
+  .trim()
+  .max(500, 'URL flyer maksimal 500 karakter')
+  .refine(
+    (v) => v === '' || v.startsWith('/uploads/flyers/') || /^https?:\/\/.+/i.test(v),
+    'URL flyer tidak valid'
+  )
+  .optional()
+  .nullable();
+
 const createKegiatanSchema = z.object({
   nama: z.string({ message: 'Nama kegiatan wajib diisi' }).min(3, 'Nama kegiatan minimal 3 karakter'),
   kategoriId: z.number({ message: 'Kategori kegiatan wajib dipilih' }).int().positive('Kategori tidak valid'),
@@ -21,6 +43,8 @@ const createKegiatanSchema = z.object({
   kuota: z.number().int('Kuota harus berupa bilangan bulat').positive('Kuota harus berupa angka positif').optional(),
   organisasiId: z.number().int().positive('Organisasi ID tidak valid').optional(),
   penyelenggaraExt: z.string().optional(),
+  linkPendaftaran: optionalUrlField,
+  flyerUrl: optionalFlyerUrlField,
   publikasikan: z.boolean().optional(),
   tanpaPersetujuanPa: z.boolean().optional().default(false),
   // Alokasi capaian
@@ -73,13 +97,55 @@ async function resolvePenyelenggaraAdmin(
   return undefined;
 }
 
+/**
+ * Cek apakah sebuah kegiatan berada dalam lingkup fakultas milik staff (admin_fakultas / pimpinan_fakultas):
+ * 1. Kegiatan UKMF yang organisasinya berada di fakultas tersebut, ATAU
+ * 2. Event internal kurikuler_ukmf (organisasiId = null) yang dibuat oleh admin_fakultas di fakultas tersebut.
+ */
+async function isKegiatanInFakultasScope(
+  staffUserId: bigint,
+  kegiatan: {
+    asal: string;
+    organisasiId: number | null;
+    dibuatOleh: bigint;
+    organisasi?: { tipe?: string | null; fakultasId?: number | null } | null;
+  },
+  options?: { requireOrganisasi?: boolean }
+): Promise<boolean> {
+  const staffData = await prisma.staff.findUnique({
+    where: { userId: staffUserId },
+    select: { fakultasId: true },
+  });
+  if (!staffData?.fakultasId) return false;
+
+  if (kegiatan.organisasiId) {
+    const org = kegiatan.organisasi ?? (await prisma.organisasi.findUnique({
+      where: { id: kegiatan.organisasiId },
+      select: { tipe: true, fakultasId: true },
+    }));
+    return org?.tipe === 'UKMF' && org.fakultasId === staffData.fakultasId;
+  }
+
+  if (options?.requireOrganisasi) return false;
+
+  if (kegiatan.asal === 'kurikuler_ukmf') {
+    const pembuatStaff = await prisma.staff.findUnique({
+      where: { userId: kegiatan.dibuatOleh },
+      select: { jabatan: true, fakultasId: true },
+    });
+    return pembuatStaff?.jabatan === 'admin_fakultas' && pembuatStaff.fakultasId === staffData.fakultasId;
+  }
+
+  return false;
+}
+
 // ==================== KEGIATAN CRUD ====================
 
-// GET /api/kegiatan â€” Daftar kegiatan (filter: status, asal, kategoriId)
+// GET /api/kegiatan — Daftar kegiatan (filter: status, asal, kategoriId)
 export const getAllKegiatan = async (req: Request, res: Response) => {
   try {
     const { status, asal, kategoriId, search } = req.query;
-    const where: any = {};
+    const where: any = { deletedAt: null };
     if (status) where.status = status as string;
     if (asal) {
       where.asal = asal as string;
@@ -99,41 +165,77 @@ export const getAllKegiatan = async (req: Request, res: Response) => {
 
     const userPeran = req.user!.peran;
     const userJabatan = req.user!.jabatan;
+    const userId = BigInt(req.user!.id);
+
+    // Mahasiswa: hanya boleh melihat kegiatan internal yang sudah disetujui/dipublikasi/aktif
+    // sesuai scope fakultasnya (universitas + UKM terbuka semua fakultas; UKMF/Fakultas hanya fakultas sendiri)
+    if (userPeran === 'mahasiswa') {
+      const publicStatuses = ['terpublikasi', 'disetujui', 'berlangsung', 'selesai'];
+      const mhs = await prisma.mahasiswa.findUnique({
+        where: { userId },
+        select: { prodi: { select: { fakultasId: true } } },
+      });
+      const mhsFakultasId = mhs?.prodi?.fakultasId ?? null;
+      where.asal = { in: ['kurikuler_ukm', 'kurikuler_ukmf', 'universitas'] };
+      where.status = status && publicStatuses.includes(status as string)
+        ? (status as string)
+        : { in: publicStatuses };
+      const scopeOr: any[] = [
+        { asal: { in: ['universitas', 'kurikuler_ukm'] } },
+      ];
+      if (mhsFakultasId != null) {
+        scopeOr.push(
+          { asal: 'kurikuler_ukmf', organisasi: { fakultasId: mhsFakultasId } },
+          { asal: 'kurikuler_ukmf', organisasiId: null, pembuat: { staff: { fakultasId: mhsFakultasId } } },
+        );
+      }
+      where.AND = [...(Array.isArray(where.AND) ? where.AND : []), { OR: scopeOr }];
+    }
+
+    // Dosen: hanya boleh melihat kegiatan yang sudah disetujui/dipublikasi/aktif
+    if (userPeran === 'dosen') {
+      const publicStatuses = ['terpublikasi', 'disetujui', 'berlangsung', 'selesai'];
+      where.status = status && publicStatuses.includes(status as string)
+        ? (status as string)
+        : { in: publicStatuses };
+    }
 
     // Jika operator UKM/UKMF, hanya lihat kegiatan organisasinya
     if (userPeran === 'operator_org') {
       const operatorData = await prisma.organisasiOperator.findUnique({
-        where: { userId: BigInt(req.user!.id) }
+        where: { userId }
       });
-      if (operatorData) {
-        where.organisasiId = operatorData.organisasiId;
+      if (!operatorData) {
+        return res.json({ success: true, data: [] });
       }
+      where.organisasiId = operatorData.organisasiId;
     }
 
-    // Admin Fakultas: hanya lihat kegiatan milik fakultasnya
-    // (event kurikuler_ukmf yang dibuat admin fakultas fakultas ini + kegiatan UKMF fakultas ini),
-    // bukan kegiatan universitas milik Admin Ditmawa.
-    if (userJabatan === 'admin_fakultas' && !asal) {
+    // Admin Fakultas & Pimpinan Fakultas: SELALU dibatasi ke lingkup fakultasnya
+    // (tidak boleh di-bypass dengan query ?asal=universitas atau ?asal=kurikuler_ukm)
+    if (userJabatan === 'admin_fakultas' || userJabatan === 'pimpinan_fakultas') {
       const staffData = await prisma.staff.findUnique({
-        where: { userId: BigInt(req.user!.id) },
+        where: { userId },
       });
-      if (staffData?.fakultasId) {
-        const adminsFakultas = await prisma.staff.findMany({
-          where: { jabatan: 'admin_fakultas', fakultasId: staffData.fakultasId },
-          select: { userId: true },
-        });
-        const adminUserIds = adminsFakultas.map((a) => a.userId);
-        where.AND = [
-          {
-            OR: [
-              // Event yang dibuat langsung oleh admin fakultas fakultas ini
-              { asal: 'kurikuler_ukmf', organisasiId: null, dibuatOleh: { in: adminUserIds } },
-              // Kegiatan UKMF yang berada di bawah fakultas ini
-              { organisasi: { tipe: 'UKMF', fakultasId: staffData.fakultasId } },
-            ],
-          },
-        ];
+      if (!staffData?.fakultasId) {
+        return res.json({ success: true, data: [] });
       }
+      const adminsFakultas = await prisma.staff.findMany({
+        where: { jabatan: 'admin_fakultas', fakultasId: staffData.fakultasId },
+        select: { userId: true },
+      });
+      const adminUserIds = adminsFakultas.map((a) => a.userId);
+      where.AND = [
+        ...(Array.isArray(where.AND) ? where.AND : []),
+        {
+          OR: [
+            // Event yang dibuat langsung oleh admin fakultas fakultas ini
+            { asal: 'kurikuler_ukmf', organisasiId: null, dibuatOleh: { in: adminUserIds } },
+            // Kegiatan UKMF yang berada di bawah fakultas ini
+            { organisasi: { tipe: 'UKMF', fakultasId: staffData.fakultasId } },
+          ],
+        },
+      ];
     }
 
     const data = await prisma.kegiatan.findMany({
@@ -181,6 +283,12 @@ export const getKegiatanById = async (req: Request, res: Response): Promise<void
                 prodi: { select: { nama: true, fakultas: { select: { nama: true } } } },
                 kurikulum: { select: { id: true, nama: true } },
               }
+            },
+            staff: {
+              select: {
+                fakultasId: true,
+                fakultas: { select: { nama: true } },
+              }
             }
           } 
         },
@@ -204,9 +312,68 @@ export const getKegiatanById = async (req: Request, res: Response): Promise<void
         _count: { select: { partisipasi: true } },
       },
     });
-    if (!data) {
+    if (!data || data.deletedAt) {
       res.status(404).json({ success: false, message: 'Kegiatan tidak ditemukan' });
       return;
+    }
+
+    // Otorisasi akses baca per role agar draft/kegiatan pihak lain tidak bocor
+    const reqUserId = BigInt(req.user!.id);
+    const reqPeran = req.user!.peran;
+    const reqJabatan = req.user!.jabatan;
+    const reqEffectiveRole = reqPeran === 'staff' && reqJabatan ? reqJabatan : reqPeran;
+    const publicReadableStatuses = ['disetujui', 'terpublikasi', 'berlangsung', 'selesai'];
+
+    if (reqEffectiveRole === 'mahasiswa') {
+      const isPublic = publicReadableStatuses.includes(data.status);
+      const isOwner = data.dibuatOleh === reqUserId;
+      let hasPartisipasi = false;
+      if (!isOwner) {
+        const part = await prisma.partisipasi.findUnique({
+          where: { kegiatanId_mahasiswaId: { kegiatanId: data.id, mahasiswaId: reqUserId } },
+          select: { id: true, status: true },
+        });
+        hasPartisipasi = Boolean(part && part.status !== 'dibatalkan');
+      }
+      if (!isPublic && !isOwner && !hasPartisipasi) {
+        res.status(403).json({ success: false, message: 'Anda tidak memiliki akses untuk melihat kegiatan ini.' });
+        return;
+      }
+      // Untuk kegiatan tingkat fakultas (kurikuler_ukmf), pastikan fakultas mahasiswa cocok (kecuali sudah punya partisipasi)
+      if (data.asal === 'kurikuler_ukmf' && !isOwner && !hasPartisipasi) {
+        const mhs = await prisma.mahasiswa.findUnique({
+          where: { userId: reqUserId },
+          select: { prodi: { select: { fakultasId: true } } },
+        });
+        const eventFakultasId = data.organisasi?.fakultasId ?? data.pembuat?.staff?.fakultasId ?? null;
+        if (eventFakultasId != null && mhs?.prodi?.fakultasId !== eventFakultasId) {
+          res.status(403).json({ success: false, message: 'Kegiatan ini khusus untuk mahasiswa fakultas penyelenggara.' });
+          return;
+        }
+      }
+    } else if (reqEffectiveRole === 'dosen') {
+      if (!publicReadableStatuses.includes(data.status)) {
+        const hasIzinBimbingan = await prisma.izinPA.findFirst({
+          where: { dosenPaId: reqUserId, partisipasi: { kegiatanId: data.id } },
+          select: { id: true },
+        });
+        if (!hasIzinBimbingan) {
+          res.status(403).json({ success: false, message: 'Anda tidak memiliki akses untuk melihat kegiatan ini.' });
+          return;
+        }
+      }
+    } else if (reqEffectiveRole === 'operator_org') {
+      const operatorData = await prisma.organisasiOperator.findUnique({ where: { userId: reqUserId } });
+      if (!operatorData || (data.organisasiId !== operatorData.organisasiId && data.dibuatOleh !== reqUserId)) {
+        res.status(403).json({ success: false, message: 'Tidak diizinkan mengakses kegiatan milik organisasi lain.' });
+        return;
+      }
+    } else if (reqEffectiveRole === 'admin_fakultas' || reqEffectiveRole === 'pimpinan_fakultas') {
+      const inScope = await isKegiatanInFakultasScope(reqUserId, data);
+      if (!inScope) {
+        res.status(403).json({ success: false, message: 'Tidak diizinkan mengakses kegiatan di luar fakultas Anda.' });
+        return;
+      }
     }
 
     let mahasiswaKurikulum: any = null;
@@ -358,6 +525,8 @@ export const createKegiatan = async (req: Request, res: Response): Promise<void>
         kuota: body.kuota,
         organisasiId: resolvedOrganisasiId ?? undefined,
         penyelenggaraExt: resolvedPenyelenggaraExt,
+        linkPendaftaran: body.linkPendaftaran?.trim() || null,
+        flyerUrl: body.flyerUrl?.trim() || null,
         kurikulumId: defaultKurikulumId,
         tanpaPersetujuanPa,
         dibuatOleh,
@@ -424,7 +593,7 @@ export const editKegiatan = async (req: Request, res: Response): Promise<void> =
       where: { id: Number(id) }
     });
 
-    if (!existing) {
+    if (!existing || existing.deletedAt) {
       res.status(404).json({ success: false, message: 'Kegiatan tidak ditemukan' });
       return;
     }
@@ -436,7 +605,7 @@ export const editKegiatan = async (req: Request, res: Response): Promise<void> =
 
     // Cek otorisasi
     const isSuperAdmin = effectiveRole === 'pimpinan_ditmawa' || effectiveRole === 'pimpinan_utama';
-    const isAdmin = effectiveRole === 'admin_ditmawa' || effectiveRole === 'admin_fakultas' || isSuperAdmin;
+    const isDitmawaAdmin = effectiveRole === 'admin_ditmawa' || isSuperAdmin;
 
     if (userPeran === 'operator_org') {
       const operatorData = await prisma.organisasiOperator.findUnique({ where: { userId } });
@@ -444,7 +613,13 @@ export const editKegiatan = async (req: Request, res: Response): Promise<void> =
         res.status(403).json({ success: false, message: 'Tidak diizinkan mengedit kegiatan milik organisasi lain' });
         return;
       }
-    } else if (!isAdmin && existing.dibuatOleh !== userId) {
+    } else if (effectiveRole === 'admin_fakultas') {
+      const inScope = await isKegiatanInFakultasScope(userId, existing);
+      if (!inScope) {
+        res.status(403).json({ success: false, message: 'Tidak diizinkan mengedit kegiatan di luar fakultas Anda' });
+        return;
+      }
+    } else if (!isDitmawaAdmin && existing.dibuatOleh !== userId) {
       res.status(403).json({ success: false, message: 'Tidak diizinkan mengedit kegiatan ini' });
       return;
     }
@@ -460,10 +635,17 @@ export const editKegiatan = async (req: Request, res: Response): Promise<void> =
       throw err;
     }
 
-    const resolvedAsal =
+    let resolvedAsal: 'kurikuler_ukm' | 'kurikuler_ukmf' | 'universitas' | 'eksternal' =
       body.asal === 'internal'
         ? (existing.asal === 'kurikuler_ukmf' ? 'kurikuler_ukmf' : 'kurikuler_ukm')
         : body.asal;
+
+    // Kunci asal agar admin_fakultas dan operator_org tidak bisa menaikkan/mengubah scope asal
+    if (effectiveRole === 'admin_fakultas') {
+      resolvedAsal = 'kurikuler_ukmf';
+    } else if (userPeran === 'operator_org') {
+      resolvedAsal = existing.asal;
+    }
 
     const resolvedPenyelenggaraExt =
       (await resolvePenyelenggaraAdmin(
@@ -491,6 +673,8 @@ export const editKegiatan = async (req: Request, res: Response): Promise<void> =
           lokasi: body.lokasi,
           kuota: body.kuota,
           penyelenggaraExt: resolvedPenyelenggaraExt,
+          ...(body.linkPendaftaran !== undefined ? { linkPendaftaran: body.linkPendaftaran?.trim() || null } : {}),
+          ...(body.flyerUrl !== undefined ? { flyerUrl: body.flyerUrl?.trim() || null } : {}),
           tanpaPersetujuanPa,
         }
       });
@@ -547,7 +731,8 @@ export const verifikasiKegiatanBulk = async (req: Request, res: Response, next: 
     const kegiatans = await prisma.kegiatan.findMany({
       where: {
         id: { in: body.kegiatanIds },
-        status: 'diajukan'
+        status: 'diajukan',
+        deletedAt: null,
       },
       include: {
         organisasi: true
@@ -603,10 +788,15 @@ export const verifikasiKegiatanBulk = async (req: Request, res: Response, next: 
     // Proses satu per satu agar notifikasi dan audit log berjalan lancar
     let successCount = 0;
     for (const kegiatan of kegiatans) {
+      // Maker !== checker [BR-012]
+      if (!isSuperAdmin && kegiatan.dibuatOleh === aktorId) {
+        continue;
+      }
+
       // Sama seperti logika satuan: Admin Fakultas hanya boleh verifikasi UKMF fakultasnya
       if (userJabatan === 'admin_fakultas') {
-        const staffData = await prisma.staff.findUnique({ where: { userId: aktorId } });
-        if (!staffData?.fakultasId || kegiatan.organisasi?.fakultasId !== staffData.fakultasId) {
+        const inScope = await isKegiatanInFakultasScope(aktorId, kegiatan, { requireOrganisasi: true });
+        if (!inScope || kegiatan.asal !== 'kurikuler_ukmf') {
           continue; // skip
         }
       }
@@ -734,7 +924,7 @@ export const ajukanKegiatan = async (req: Request, res: Response): Promise<void>
       where: { id: Number(id) },
       include: { organisasi: true },
     });
-    if (!kegiatan) {
+    if (!kegiatan || kegiatan.deletedAt) {
       res.status(404).json({ success: false, message: 'Kegiatan tidak ditemukan' });
       return;
     }
@@ -748,7 +938,7 @@ export const ajukanKegiatan = async (req: Request, res: Response): Promise<void>
       return;
     }
 
-    // Otorisasi: operator hanya milik org-nya; admin/pembuat boleh miliknya
+    // Otorisasi: operator hanya milik org-nya; admin_fakultas hanya lingkup fakultasnya; ditmawa/pembuat boleh miliknya
     const userPeran = req.user!.peran;
     const userJabatan = req.user!.jabatan;
     const effectiveRole = userPeran === 'staff' && userJabatan ? userJabatan : userPeran;
@@ -760,6 +950,12 @@ export const ajukanKegiatan = async (req: Request, res: Response): Promise<void>
       const operatorData = await prisma.organisasiOperator.findUnique({ where: { userId: aktorId } });
       if (!operatorData || operatorData.organisasiId !== kegiatan.organisasiId) {
         res.status(403).json({ success: false, message: 'Tidak diizinkan mengajukan kegiatan milik organisasi lain' });
+        return;
+      }
+    } else if (effectiveRole === 'admin_fakultas') {
+      const inScope = await isKegiatanInFakultasScope(aktorId, kegiatan);
+      if (!inScope) {
+        res.status(403).json({ success: false, message: 'Tidak diizinkan mengajukan kegiatan di luar fakultas Anda' });
         return;
       }
     } else if (!isAdmin && kegiatan.dibuatOleh !== aktorId) {
@@ -882,7 +1078,7 @@ export const getKegiatanForVerifikasi = async (req: Request, res: Response) => {
     const { search, kategoriId, skalaId, status, tahun, asal, page = '1', limit = '10' } = req.query;
     const userJabatan = req.user!.jabatan;
 
-    const where: any = {};
+    const where: any = { deletedAt: null };
 
     // Filter status: default hanya yang diajukan, bisa tampilkan semua
     if (status && status !== 'semua') {
@@ -892,7 +1088,21 @@ export const getKegiatanForVerifikasi = async (req: Request, res: Response) => {
     }
 
     // ── Filter berdasarkan jabatan Admin dan asal kegiatan ──
-    if (asal === 'eksternal') {
+    if (userJabatan === 'admin_fakultas') {
+      // Admin Fakultas SELALU dibatasi hanya pada kegiatan UKMF di fakultasnya
+      const staffData = await prisma.staff.findUnique({
+        where: { userId: BigInt(req.user!.id) },
+      });
+      if (!staffData?.fakultasId) {
+        return res.json({
+          success: true,
+          data: [],
+          pagination: { page: 1, limit: 10, total: 0, totalPages: 0 },
+        });
+      }
+      where.asal = 'kurikuler_ukmf';
+      where.organisasi = { tipe: 'UKMF', fakultasId: staffData.fakultasId };
+    } else if (asal === 'eksternal') {
       where.asal = 'eksternal';
     } else if (asal === 'universitas' || asal === 'internal') {
       where.asal = 'universitas';
@@ -900,33 +1110,14 @@ export const getKegiatanForVerifikasi = async (req: Request, res: Response) => {
       where.asal = 'kurikuler_ukm';
     } else if (asal === 'kurikuler_ukmf') {
       where.asal = 'kurikuler_ukmf';
-      if (userJabatan === 'admin_fakultas') {
-        const staffData = await prisma.staff.findUnique({
-          where: { userId: BigInt(req.user!.id) },
-        });
-        if (staffData?.fakultasId) {
-          where.organisasi = { fakultasId: staffData.fakultasId };
-        }
+    } else if (userJabatan === 'pimpinan_ditmawa' || userJabatan === 'pimpinan_utama') {
+      // Super Admin: dapat melihat seluruh lingkup verifikasi kegiatan
+      if (asal && asal !== 'semua') {
+        where.asal = asal;
       }
     } else {
-      // Default: pengajuan internal (UKM / UKMF)
-      if (userJabatan === 'admin_fakultas') {
-        const staffData = await prisma.staff.findUnique({
-          where: { userId: BigInt(req.user!.id) },
-        });
-        if (staffData?.fakultasId) {
-          where.organisasi = { fakultasId: staffData.fakultasId };
-          where.asal = 'kurikuler_ukmf';
-        }
-      } else if (userJabatan === 'pimpinan_ditmawa' || userJabatan === 'pimpinan_utama') {
-        // Super Admin: dapat melihat seluruh lingkup verifikasi kegiatan
-        if (asal && asal !== 'semua') {
-          where.asal = asal;
-        }
-      } else {
-        // Admin Ditmawa: UKM + universitas
-        where.asal = { in: ['kurikuler_ukm', 'universitas'] };
-      }
+      // Admin Ditmawa: UKM + universitas
+      where.asal = { in: ['kurikuler_ukm', 'universitas'] };
     }
 
     if (kategoriId) where.kategoriId = Number(kategoriId);
@@ -1008,7 +1199,7 @@ export const verifikasiKegiatan = async (req: Request, res: Response): Promise<v
       where: { id: Number(id) },
       include: { organisasi: true },
     });
-    if (!kegiatan) {
+    if (!kegiatan || kegiatan.deletedAt) {
       res.status(404).json({ success: false, message: 'Kegiatan tidak ditemukan' });
       return;
     }
@@ -1023,6 +1214,15 @@ export const verifikasiKegiatan = async (req: Request, res: Response): Promise<v
     if (!isSuperAdmin && kegiatan.dibuatOleh === aktorId) {
       res.status(403).json({ success: false, message: 'Pembuat kegiatan tidak boleh memverifikasi sendiri [BR-012]' });
       return;
+    }
+
+    // Scope fakultas: Admin Fakultas hanya boleh memverifikasi kegiatan UKMF di fakultasnya
+    if (userJabatan === 'admin_fakultas') {
+      const inScope = await isKegiatanInFakultasScope(aktorId, kegiatan, { requireOrganisasi: true });
+      if (!inScope || kegiatan.asal !== 'kurikuler_ukmf') {
+        res.status(403).json({ success: false, message: 'Anda tidak berhak memverifikasi kegiatan di luar fakultas Anda.' });
+        return;
+      }
     }
 
     if (body.keputusan === 'revisi' || body.keputusan === 'tolak') {
@@ -1170,7 +1370,7 @@ export const getKegiatanForApproval = async (req: Request, res: Response) => {
     const { search, kategoriId, skalaId, status, asal, tahun, page = '1', limit = '10' } = req.query;
     const userJabatan = req.user!.jabatan;
 
-    const where: any = {};
+    const where: any = { deletedAt: null };
 
     // Jika tidak ada filter status spesifik, tampilkan semua yang relevan untuk Pimpinan
     // (terverifikasi = menunggu approval, disetujui = sudah disetujui, perlu_revisi = revisi)
@@ -1311,12 +1511,19 @@ export const approvalKegiatan = async (req: Request, res: Response): Promise<voi
       where: { id: Number(id) },
       include: { organisasi: true },
     });
-    if (!kegiatan) {
+    if (!kegiatan || kegiatan.deletedAt) {
       res.status(404).json({ success: false, message: 'Kegiatan tidak ditemukan' });
       return;
     }
     if (kegiatan.status !== 'terverifikasi') {
       res.status(400).json({ success: false, message: 'Kegiatan belum diverifikasi Admin' });
+      return;
+    }
+
+    // Maker !== checker [BR-012]
+    const isSuperAdminApproval = userJabatan === 'pimpinan_ditmawa' || userJabatan === 'pimpinan_utama';
+    if (!isSuperAdminApproval && kegiatan.dibuatOleh === aktorId) {
+      res.status(403).json({ success: false, message: 'Pembuat kegiatan tidak boleh menyetujui sendiri [BR-012]' });
       return;
     }
 
@@ -1444,8 +1651,14 @@ export const approvalKegiatanBulk = async (req: Request, res: Response, next: Ne
           include: { organisasi: true },
         });
 
-        if (!kegiatan) { errors.push(`ID ${kegiatanId}: tidak ditemukan`); continue; }
+        if (!kegiatan || kegiatan.deletedAt) { errors.push(`ID ${kegiatanId}: tidak ditemukan`); continue; }
         if (kegiatan.status !== 'terverifikasi') { errors.push(`ID ${kegiatanId}: belum diverifikasi Admin`); continue; }
+
+        const isSuperAdminBulk = userJabatan === 'pimpinan_ditmawa' || userJabatan === 'pimpinan_utama';
+        if (!isSuperAdminBulk && kegiatan.dibuatOleh === aktorId) {
+          errors.push(`ID ${kegiatanId}: pembuat kegiatan tidak boleh menyetujui sendiri [BR-012]`);
+          continue;
+        }
 
         if (userJabatan === 'pimpinan_fakultas') {
           const staffData = await prisma.staff.findUnique({ where: { userId: aktorId } });
@@ -1535,28 +1748,29 @@ export const publikasiKegiatan = async (req: Request, res: Response): Promise<vo
       where: { id: Number(id) },
       include: { organisasi: true },
     });
-    if (!kegiatan || kegiatan.status !== 'disetujui') {
+    if (!kegiatan || kegiatan.deletedAt || kegiatan.status !== 'disetujui') {
       res.status(400).json({ success: false, message: 'Kegiatan belum disetujui atau tidak ditemukan' });
       return;
     }
 
-    // â”€â”€ Otorisasi Publikasi â”€â”€
+    // ── Otorisasi Publikasi ──
     const effectiveRole = userPeran === 'staff' && userJabatan ? userJabatan : userPeran;
 
     if (effectiveRole === 'operator_org') {
-      // Operator hanya boleh mempublikasikan kegiatannya sendiri
-      if (kegiatan.dibuatOleh !== aktorId) {
-        res.status(403).json({ success: false, message: 'Anda hanya dapat mempublikasikan kegiatan yang Anda buat.' });
+      // Operator hanya boleh mempublikasikan kegiatan milik organisasinya
+      const operatorData = await prisma.organisasiOperator.findUnique({ where: { userId: aktorId } });
+      if (!operatorData || (kegiatan.organisasiId !== operatorData.organisasiId && kegiatan.dibuatOleh !== aktorId)) {
+        res.status(403).json({ success: false, message: 'Anda hanya dapat mempublikasikan kegiatan milik organisasi Anda.' });
         return;
       }
     } else if (effectiveRole === 'admin_fakultas') {
-      // Admin Fakultas hanya boleh mempublikasikan kegiatan UKMF di fakultasnya
-      const staffData = await prisma.staff.findUnique({ where: { userId: aktorId } });
-      if (!staffData?.fakultasId || kegiatan.organisasi?.fakultasId !== staffData.fakultasId) {
+      // Admin Fakultas boleh mempublikasikan kegiatan UKMF di fakultasnya & event internal buatannya sendiri
+      const inScope = await isKegiatanInFakultasScope(aktorId, kegiatan);
+      if (!inScope) {
         res.status(403).json({ success: false, message: 'Anda tidak berhak mempublikasikan kegiatan dari fakultas lain.' });
         return;
       }
-    } // Admin Ditmawa bisa publish kegiatan apapun secara default (atau terbatas pada non-UKMF)
+    }
 
     const updated = await prisma.kegiatan.update({
       where: { id: Number(id) },
@@ -1594,15 +1808,15 @@ export const hapusKegiatan = async (req: Request, res: Response): Promise<void> 
       },
     });
 
-    if (!kegiatan) {
+    if (!kegiatan || kegiatan.deletedAt) {
       res.status(404).json({ success: false, message: 'Kegiatan tidak ditemukan' });
       return;
     }
 
-    // â”€â”€ Otorisasi Hapus â”€â”€
+    // ── Otorisasi Hapus ──
     if (userJabatan === 'admin_fakultas') {
-      const staffData = await prisma.staff.findUnique({ where: { userId: aktorId } });
-      if (!staffData?.fakultasId || kegiatan.organisasi?.fakultasId !== staffData.fakultasId) {
+      const inScope = await isKegiatanInFakultasScope(aktorId, kegiatan);
+      if (!inScope) {
         res.status(403).json({ success: false, message: 'Anda tidak berhak menghapus kegiatan dari fakultas lain.' });
         return;
       }
@@ -1649,6 +1863,31 @@ export const hapusKegiatan = async (req: Request, res: Response): Promise<void> 
   } catch (error) {
     console.error(error);
     res.status(500).json({ success: false, message: 'Terjadi kesalahan pada server saat menghapus kegiatan' });
+  }
+};
+
+// POST /api/kegiatan/upload-flyer — Upload gambar flyer/poster kegiatan (opsional)
+export const uploadFlyerKegiatan = async (req: Request, res: Response): Promise<void> => {
+  try {
+    if (!req.file) {
+      res.status(400).json({ success: false, message: 'File gambar flyer wajib diunggah.' });
+      return;
+    }
+
+    const url = `/uploads/flyers/${req.file.filename}`;
+    res.status(201).json({
+      success: true,
+      message: 'Flyer kegiatan berhasil diunggah.',
+      data: {
+        url,
+        filename: req.file.filename,
+        size: req.file.size,
+        mimetype: req.file.mimetype,
+      },
+    });
+  } catch (error) {
+    console.error('[uploadFlyerKegiatan]', error);
+    res.status(500).json({ success: false, message: 'Gagal mengunggah flyer kegiatan.' });
   }
 };
 

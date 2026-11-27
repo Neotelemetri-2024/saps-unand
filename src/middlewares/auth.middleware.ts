@@ -1,7 +1,11 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'saps-secret-key-change-in-production';
+const JWT_SECRET = process.env.JWT_SECRET || (
+  process.env.NODE_ENV === 'production'
+    ? (() => { throw new Error('JWT_SECRET wajib diatur pada environment production!'); })()
+    : 'saps-secret-key-change-in-production'
+);
 
 // Extend Express Request type to include user payload
 export interface AuthPayload {
