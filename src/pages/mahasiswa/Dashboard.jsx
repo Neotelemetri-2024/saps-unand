@@ -107,18 +107,38 @@ function KegiatanInternalPreview() {
         columns={[
           { key: '_no', label: 'No' },
           { key: 'nama', label: 'Kegiatan', render: (row) => (
-            <div className="max-w-[200px]">
-              <p className="truncate text-base-content">{row.nama}</p>
-              <p className="text-xs text-base-content/50">{row.penyelenggara}</p>
+            <div className="max-w-[220px]">
+              <p className="truncate font-medium text-base-content">{row.nama}</p>
+              <div className="flex items-center gap-1.5 text-xs text-base-content/50">
+                <span className="truncate">{row.penyelenggara}</span>
+                {row.lingkup === 'Fakultas' && (
+                  <span className="rounded bg-amber-100 px-1.5 py-0.2 text-[10px] font-medium text-amber-800">
+                    Fakultas
+                  </span>
+                )}
+              </div>
             </div>
           )},
-          { key: 'kategori', label: 'Kategori' },
-          { key: 'skala', label: 'Skala' },
+          { key: 'kategori', label: 'Kategori', render: (row) => (
+            <div className="max-w-[160px]">
+              <p className="truncate text-xs text-base-content/80">{row.kategori}</p>
+              <p className="truncate text-[11px] text-base-content/50">{row.skala}</p>
+            </div>
+          )},
+          { key: 'poin', label: 'Poin', center: true, render: (row) => (
+            row.poinRingkas ? (
+              <span className="inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary tabular-nums whitespace-nowrap">
+                {row.poinRingkas}
+              </span>
+            ) : (
+              <span className="text-xs text-base-content/40">-</span>
+            )
+          )},
           { key: 'tanggal', label: 'Tanggal', render: (row) => formatTanggal(row.tanggalMulai) },
           { key: 'kuota', label: 'Kuota', center: true, render: (row) => row.kuota ? `${row.sisaKuota}/${row.kuota}` : '∞' },
           { key: 'aksi', label: 'Aksi', center: true, render: (row) => (
             <button
-              onClick={() => navigate('/mahasiswa/katalog-kegiatan-internal')}
+              onClick={() => navigate(`/mahasiswa/katalog-kegiatan-internal/${row.id}`)}
               className="btn btn-ghost btn-xs text-primary"
             >
               Lihat

@@ -10,6 +10,7 @@ import { createKegiatan, updateKegiatan, ajukanKegiatan, getKegiatanById } from 
 import { getKurikulumAktif } from '../../services/kurikulumService'
 import { getKategoriKegiatan, getSkalaKegiatan } from '../../services/matriksService'
 import PemetaanCapaianKurikulumSection from '../../components/PemetaanCapaianKurikulumSection'
+import KegiatanMediaFields from '../../components/KegiatanMediaFields'
 import { batalBtnClass } from '../../components/ui/buttonStyles'
 
 const EMPTY_FORM = {
@@ -21,6 +22,8 @@ const EMPTY_FORM = {
   tanggalSelesai: null,
   lokasi: '',
   kuota: '',
+  linkPendaftaran: '',
+  flyerUrl: '',
   selectedKurikulumIds: [],
   selectedCapaianIds: [],
   alokasi: [],
@@ -123,6 +126,8 @@ function BuatKegiatan() {
         tanggalSelesai: data.tanggalSelesai ? new Date(data.tanggalSelesai) : null,
         lokasi: data.lokasi || '',
         kuota: data.kuota || data.kuotaPeserta || '',
+        linkPendaftaran: data.linkPendaftaran || '',
+        flyerUrl: data.flyerUrl || '',
         selectedKurikulumIds: kurikulumIds.length > 0 ? kurikulumIds : kurikulumList.map((k) => k.id),
         selectedCapaianIds,
         alokasi,
@@ -159,6 +164,10 @@ function BuatKegiatan() {
       toast.error('Tanggal berakhir tidak boleh lebih awal dari tanggal mulai.')
       return false
     }
+    if (form.linkPendaftaran && !/^https?:\/\/.+/i.test(form.linkPendaftaran.trim())) {
+      toast.error('Link pendaftaran eksternal harus diawali http:// atau https://')
+      return false
+    }
     if (kurikulumList.length === 0) {
       toast.error('Tidak ada kurikulum aktif.')
       return false
@@ -189,6 +198,8 @@ function BuatKegiatan() {
     kuota: Number(form.kuota) || undefined,
     tanggalMulai: toISODate(form.tanggalMulai),
     tanggalSelesai: toISODate(form.tanggalSelesai),
+    linkPendaftaran: form.linkPendaftaran?.trim() || '',
+    flyerUrl: form.flyerUrl?.trim() || '',
     alokasi: form.alokasi,
   })
 
@@ -396,6 +407,13 @@ function BuatKegiatan() {
                   </div>
                 </div>
               </div>
+
+              <KegiatanMediaFields
+                linkPendaftaran={form.linkPendaftaran}
+                onChangeLinkPendaftaran={(val) => setForm((p) => ({ ...p, linkPendaftaran: val }))}
+                flyerUrl={form.flyerUrl}
+                onChangeFlyerUrl={(val) => setForm((p) => ({ ...p, flyerUrl: val }))}
+              />
             </div>
           </div>
 

@@ -20,6 +20,13 @@ export async function updateKegiatan(id, data) {
   return res?.data || res
 }
 
+export async function uploadFlyerKegiatan(file) {
+  const form = new FormData()
+  form.append('flyer', file)
+  const res = await postFormData('/api/kegiatan/upload-flyer', form)
+  return res?.data || res
+}
+
 export async function deleteKegiatan(id) {
   await del(`/api/kegiatan/${id}`)
   return true

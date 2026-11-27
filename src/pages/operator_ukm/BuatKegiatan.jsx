@@ -6,10 +6,11 @@ import DashboardLayout from '../../components/dashboard/DashboardLayout'
 import DatePickerInput from '../../components/ui/DatePickerInput'
 import ConfirmModal from '../../components/ui/ConfirmModal'
 import { getCurrentUser } from '../../services/authService'
-import { createKegiatan, updateKegiatan, ajukanKegiatan } from '../../services/kegiatanService'
+import { createKegiatan, updateKegiatan, ajukanKegiatan, getKegiatanById } from '../../services/kegiatanService'
 import { getKurikulumAktif } from '../../services/kurikulumService'
 import { getKategoriKegiatan, getSkalaKegiatan } from '../../services/matriksService'
 import PemetaanCapaianKurikulumSection from '../../components/PemetaanCapaianKurikulumSection'
+import KegiatanMediaFields from '../../components/KegiatanMediaFields'
 import { batalBtnClass } from '../../components/ui/buttonStyles'
 
 const EMPTY_FORM = {
@@ -21,6 +22,8 @@ const EMPTY_FORM = {
   tanggalSelesai: null,
   lokasi: '',
   kuota: '',
+  linkPendaftaran: '',
+  flyerUrl: '',
   selectedKurikulumIds: [],
   selectedCapaianIds: [],
   alokasi: [],
@@ -94,40 +97,57 @@ function BuatKegiatan() {
 
   useEffect(() => {
     if (!editItem) return
-    const alokasi = (editItem.alokasi || editItem.subCapaian || []).map((a) => ({
-      subCapaianId: a.subCapaianId ?? a.id,
-      alokasiPersen: a.alokasiPersen ?? 100,
-    }))
-    const existingKurikulumIds = [
-      ...new Set(
-        (editItem.kegiatanCapaian || editItem.alokasi || [])
-          .map((a) => a.subCapaian?.capaian?.kurikulumId)
-          .filter(Boolean)
-      ),
-    ]
-    const fallbackKurId = editItem.kurikulumId ? [editItem.kurikulumId] : []
-    const kurikulumIds = existingKurikulumIds.length > 0 ? existingKurikulumIds : fallbackKurId
-    const capaianIds = [
-      ...new Set(
-        (editItem.kegiatanCapaian || editItem.alokasi || [])
-          .map((a) => a.subCapaian?.capaian?.id ?? a.capaianId)
-          .filter(Boolean)
-      ),
-    ]
+    let cancelled = false
 
-    setForm({
-      nama: editItem.nama || editItem.judul || '',
-      kategoriId: editItem.kategoriId ?? editItem.kategori?.id ?? '',
-      skalaId: editItem.skalaId ?? editItem.skala?.id ?? '',
-      deskripsi: editItem.deskripsi || '',
-      tanggalMulai: editItem.tanggalMulai ? new Date(editItem.tanggalMulai) : null,
-      tanggalSelesai: editItem.tanggalSelesai ? new Date(editItem.tanggalSelesai) : null,
-      lokasi: editItem.lokasi || '',
-      kuota: editItem.kuota || editItem.kuotaPeserta || '',
-      selectedKurikulumIds: kurikulumIds.length > 0 ? kurikulumIds : kurikulumList.map((k) => k.id),
-      selectedCapaianIds: capaianIds,
-      alokasi,
-    })
+    const fillForm = (data) => {
+      if (cancelled) return
+      const alokasi = (data.alokasi || data.kegiatanCapaian || data.subCapaian || []).map((a) => ({
+        subCapaianId: a.subCapaianId ?? a.id,
+        alokasiPersen: Number(a.alokasiPersen ?? 100),
+      }))
+      const existingKurikulumIds = [
+        ...new Set(
+          (data.kegiatanCapaian || data.alokasi || [])
+            .map((a) => a.subCapaian?.capaian?.kurikulumId)
+            .filter(Boolean)
+        ),
+      ]
+      const fallbackKurId = data.kurikulumId ? [data.kurikulumId] : []
+      const kurikulumIds = existingKurikulumIds.length > 0 ? existingKurikulumIds : fallbackKurId
+      const capaianIds = [
+        ...new Set(
+          (data.kegiatanCapaian || data.alokasi || [])
+            .map((a) => a.subCapaian?.capaian?.id ?? a.subCapaian?.capaianId ?? a.capaianId)
+            .filter(Boolean)
+        ),
+      ]
+
+      setForm({
+        nama: data.nama || data.judul || '',
+        kategoriId: data.kategoriId ?? data.kategori?.id ?? '',
+        skalaId: data.skalaId ?? data.skala?.id ?? '',
+        deskripsi: data.deskripsi || '',
+        tanggalMulai: data.tanggalMulai ? new Date(data.tanggalMulai) : null,
+        tanggalSelesai: data.tanggalSelesai ? new Date(data.tanggalSelesai) : null,
+        lokasi: data.lokasi || '',
+        kuota: data.kuota || data.kuotaPeserta || '',
+        linkPendaftaran: data.linkPendaftaran || '',
+        flyerUrl: data.flyerUrl || '',
+        selectedKurikulumIds: kurikulumIds.length > 0 ? kurikulumIds : kurikulumList.map((k) => k.id),
+        selectedCapaianIds: capaianIds,
+        alokasi,
+      })
+    }
+
+    const hasDetail = (editItem.kegiatanCapaian || []).length > 0 && 'linkPendaftaran' in editItem
+    if (hasDetail) {
+      fillForm(editItem)
+    } else {
+      getKegiatanById(editItem.id)
+        .then((detail) => { if (!cancelled) fillForm(detail || editItem) })
+        .catch(() => { if (!cancelled) fillForm(editItem) })
+    }
+    return () => { cancelled = true }
   }, [editItem])
 
   const toISODate = (d) => {
@@ -141,6 +161,10 @@ function BuatKegiatan() {
     if (!form.skalaId) { toast.error('Pilih skala kegiatan'); return false }
     if (form.tanggalMulai && form.tanggalSelesai && new Date(form.tanggalSelesai) < new Date(form.tanggalMulai)) {
       toast.error('Tanggal berakhir tidak boleh lebih awal dari tanggal mulai.')
+      return false
+    }
+    if (form.linkPendaftaran && !/^https?:\/\/.+/i.test(form.linkPendaftaran.trim())) {
+      toast.error('Link pendaftaran eksternal harus diawali http:// atau https://')
       return false
     }
     if (kurikulumList.length === 0) {
@@ -173,6 +197,8 @@ function BuatKegiatan() {
     kuota: Number(form.kuota) || undefined,
     tanggalMulai: toISODate(form.tanggalMulai),
     tanggalSelesai: toISODate(form.tanggalSelesai),
+    linkPendaftaran: form.linkPendaftaran?.trim() || '',
+    flyerUrl: form.flyerUrl?.trim() || '',
     alokasi: form.alokasi,
   })
 
@@ -390,6 +416,13 @@ function BuatKegiatan() {
                   </div>
                 </div>
               </div>
+
+              <KegiatanMediaFields
+                linkPendaftaran={form.linkPendaftaran}
+                onChangeLinkPendaftaran={(val) => setForm((p) => ({ ...p, linkPendaftaran: val }))}
+                flyerUrl={form.flyerUrl}
+                onChangeFlyerUrl={(val) => setForm((p) => ({ ...p, flyerUrl: val }))}
+              />
 
             </div>
           </div>

@@ -7,6 +7,7 @@ import { createKegiatan, updateKegiatan, getKegiatanById, ajukanKegiatan } from 
 import { getKurikulumAktif } from '../services/kurikulumService'
 import { getKategoriKegiatan, getSkalaKegiatan } from '../services/matriksService'
 import PemetaanCapaianKurikulumSection from './PemetaanCapaianKurikulumSection'
+import KegiatanMediaFields from './KegiatanMediaFields'
 import { getCurrentUser } from '../services/authService'
 import { batalBtnClass } from './ui/buttonStyles'
 
@@ -19,6 +20,8 @@ const EMPTY_FORM = {
   tanggalSelesai: null,
   lokasi: '',
   kuota: '',
+  linkPendaftaran: '',
+  flyerUrl: '',
   tanpaPersetujuanPa: false,
   selectedKurikulumIds: [],
   selectedCapaianIds: [],
@@ -98,6 +101,8 @@ function EventForm({ editItem, onCancel, onSaved, asal = 'universitas' }) {
           tanggalSelesai: detail.tanggalSelesai ? new Date(detail.tanggalSelesai) : null,
           lokasi: detail.lokasi || '',
           kuota: detail.kuota ?? '',
+          linkPendaftaran: detail.linkPendaftaran || '',
+          flyerUrl: detail.flyerUrl || '',
           tanpaPersetujuanPa: Boolean(detail.tanpaPersetujuanPa),
           selectedKurikulumIds: kurikulumIds.length > 0 ? kurikulumIds : (kurikulumList.map((k) => k.id)),
           selectedCapaianIds: capaianIds,
@@ -135,6 +140,10 @@ function EventForm({ editItem, onCancel, onSaved, asal = 'universitas' }) {
       toast.error('Tanggal berakhir tidak boleh lebih awal dari tanggal mulai.')
       return false
     }
+    if (form.linkPendaftaran && !/^https?:\/\/.+/i.test(form.linkPendaftaran.trim())) {
+      toast.error('Link pendaftaran eksternal harus diawali http:// atau https://')
+      return false
+    }
     if (kurikulumList.length === 0) {
       toast.error('Tidak ada kurikulum aktif.')
       return false
@@ -165,6 +174,8 @@ function EventForm({ editItem, onCancel, onSaved, asal = 'universitas' }) {
     kuota: Number(form.kuota) || undefined,
     tanggalMulai: toISODate(form.tanggalMulai),
     tanggalSelesai: toISODate(form.tanggalSelesai),
+    linkPendaftaran: form.linkPendaftaran?.trim() || '',
+    flyerUrl: form.flyerUrl?.trim() || '',
     tanpaPersetujuanPa: canSkipPa && form.tanpaPersetujuanPa,
     alokasi: form.alokasi,
   })
@@ -372,6 +383,13 @@ function EventForm({ editItem, onCancel, onSaved, asal = 'universitas' }) {
                 />
               </div>
             </div>
+
+            <KegiatanMediaFields
+              linkPendaftaran={form.linkPendaftaran}
+              onChangeLinkPendaftaran={(val) => setForm((p) => ({ ...p, linkPendaftaran: val }))}
+              flyerUrl={form.flyerUrl}
+              onChangeFlyerUrl={(val) => setForm((p) => ({ ...p, flyerUrl: val }))}
+            />
 
             {canSkipPa && (
               <div className="flex items-start justify-between gap-5 border-t border-base-300 pt-5">

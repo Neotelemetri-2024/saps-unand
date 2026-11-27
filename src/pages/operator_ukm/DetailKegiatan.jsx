@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import DashboardLayout from '../../components/dashboard/DashboardLayout'
 import { getCurrentUser } from '../../services/authService'
 import { getKegiatanById } from '../../services/kegiatanService'
+import { resolveUploadUrl } from '../../services/apiClient'
 import {
   InfoRow,
   SectionCard,
@@ -56,6 +57,8 @@ function normalizeDetail(raw) {
     status: mapUiStatus(raw.status),
     kuota: raw.kuota ?? '-',
     penyelenggaraExt: raw.penyelenggaraExt || '-',
+    linkPendaftaran: raw.linkPendaftaran || null,
+    flyerUrl: raw.flyerUrl || null,
   }
 }
 
@@ -108,8 +111,30 @@ function DetailKegiatan({ role, userRole }) {
           <InfoRow label="Skala" value={item.skala} />
           <InfoRow label="Lokasi" value={item.lokasi} />
           <InfoRow label="Kuota" value={item.kuota} />
+          {item.linkPendaftaran && (
+            <InfoRow
+              label="Formulir Eksternal"
+              value={
+                <a href={item.linkPendaftaran} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline break-all">
+                  {item.linkPendaftaran}
+                </a>
+              }
+            />
+          )}
           {item.deskripsi && item.deskripsi !== '-' && <InfoRow label="Deskripsi" value={item.deskripsi} multiline />}
         </SectionCard>
+
+        {resolveUploadUrl(item.flyerUrl) && (
+          <SectionCard title="Flyer Kegiatan">
+            <a href={resolveUploadUrl(item.flyerUrl)} target="_blank" rel="noopener noreferrer" className="inline-block">
+              <img
+                src={resolveUploadUrl(item.flyerUrl)}
+                alt={`Flyer ${item.nama}`}
+                className="max-h-96 rounded-lg border border-base-300 object-contain"
+              />
+            </a>
+          </SectionCard>
+        )}
 
         <CurriculumAchievementCard
           kurikulum={item.kurikulum}
