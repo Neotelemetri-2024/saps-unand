@@ -549,7 +549,7 @@ export async function syncDosenPA(): Promise<SyncResult> {
       fakByNameLower.set(f.nama.trim().toLowerCase(), f.id);
     }
 
-    const BATCH_SIZE = 50;
+    const BATCH_SIZE = 5;
     const entries = Array.from(deduped.entries());
     const chunks = chunkArray(entries, BATCH_SIZE);
 
@@ -803,7 +803,7 @@ export async function syncMahasiswa(options?: SyncMahasiswaOptions): Promise<Syn
       console.log(`[SIA Sync] Dibatasi (limit): Memproses ${entries.length} mahasiswa pertama.`);
     }
 
-    const BATCH_SIZE = 150;
+    const BATCH_SIZE = 5;
     const chunks = chunkArray(entries, BATCH_SIZE);
 
     console.log(`[SIA Sync] Memproses ${entries.length} mahasiswa dalam ${chunks.length} batch (${BATCH_SIZE} mahasiswa/batch)...`);
@@ -976,19 +976,26 @@ export async function syncMahasiswa(options?: SyncMahasiswaOptions): Promise<Syn
               // Cek juga apakah ada mahasiswa lain dengan NIM ini (menghindari P2002 pada nim_key)
               const existingByNim = await prisma.mahasiswa.findUnique({ where: { nim } });
               if (existingByNim) {
-                try {
-                  await prisma.mahasiswa.update({
-                    where: { nim },
-                    data: { prodiId, angkatan, dosenPaId, kurikulumId },
-                  });
-                } catch (mhsUpdateErr: any) {
-                  if (mhsUpdateErr.code === 'P2003' && mhsUpdateErr.message?.includes('dosen_pa_id')) {
+                const isChanged =
+                  existingByNim.prodiId !== prodiId ||
+                  existingByNim.angkatan !== angkatan ||
+                  existingByNim.dosenPaId !== dosenPaId ||
+                  existingByNim.kurikulumId !== kurikulumId;
+                if (isChanged) {
+                  try {
                     await prisma.mahasiswa.update({
                       where: { nim },
-                      data: { prodiId, angkatan, dosenPaId: null, kurikulumId },
+                      data: { prodiId, angkatan, dosenPaId, kurikulumId },
                     });
-                  } else {
-                    throw mhsUpdateErr;
+                  } catch (mhsUpdateErr: any) {
+                    if (mhsUpdateErr.code === 'P2003' && mhsUpdateErr.message?.includes('dosen_pa_id')) {
+                      await prisma.mahasiswa.update({
+                        where: { nim },
+                        data: { prodiId, angkatan, dosenPaId: null, kurikulumId },
+                      });
+                    } else {
+                      throw mhsUpdateErr;
+                    }
                   }
                 }
               } else {
@@ -1007,19 +1014,26 @@ export async function syncMahasiswa(options?: SyncMahasiswaOptions): Promise<Syn
                 }
               }
             } else {
-              try {
-                await prisma.mahasiswa.update({
-                  where: { userId },
-                  data: { prodiId, angkatan, dosenPaId, kurikulumId },
-                });
-              } catch (mhsUpdateErr: any) {
-                if (mhsUpdateErr.code === 'P2003' && mhsUpdateErr.message?.includes('dosen_pa_id')) {
+              const isChanged =
+                existingMhs.prodiId !== prodiId ||
+                existingMhs.angkatan !== angkatan ||
+                existingMhs.dosenPaId !== dosenPaId ||
+                existingMhs.kurikulumId !== kurikulumId;
+              if (isChanged) {
+                try {
                   await prisma.mahasiswa.update({
                     where: { userId },
-                    data: { prodiId, angkatan, dosenPaId: null, kurikulumId },
+                    data: { prodiId, angkatan, dosenPaId, kurikulumId },
                   });
-                } else {
-                  throw mhsUpdateErr;
+                } catch (mhsUpdateErr: any) {
+                  if (mhsUpdateErr.code === 'P2003' && mhsUpdateErr.message?.includes('dosen_pa_id')) {
+                    await prisma.mahasiswa.update({
+                      where: { userId },
+                      data: { prodiId, angkatan, dosenPaId: null, kurikulumId },
+                    });
+                  } else {
+                    throw mhsUpdateErr;
+                  }
                 }
               }
             }
@@ -1029,7 +1043,7 @@ export async function syncMahasiswa(options?: SyncMahasiswaOptions): Promise<Syn
         })
       );
 
-      if ((batchIndex + 1) % 10 === 0 || batchIndex === chunks.length - 1) {
+      if ((batchIndex + 1) % 100 === 0 || batchIndex === chunks.length - 1) {
         console.log(`[SIA Sync] Progress mahasiswa: batch ${batchIndex + 1}/${chunks.length} selesai (${result.created} baru, ${result.updated} update)`);
       }
     }

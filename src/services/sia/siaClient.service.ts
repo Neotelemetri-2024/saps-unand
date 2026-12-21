@@ -10,6 +10,25 @@ import 'dotenv/config';
 const SIA_BASE_URL = process.env.SIA_API_BASE_URL || '';
 const SIA_USER_ID = process.env.SIA_USER_ID || '';
 const SIA_PIN = process.env.SIA_PIN || '';
+const parsedSiaTimeout = Number(process.env.SIA_REQUEST_TIMEOUT_MS);
+const SIA_REQUEST_TIMEOUT_MS =
+  Number.isFinite(parsedSiaTimeout) && parsedSiaTimeout >= 1000
+    ? Math.floor(parsedSiaTimeout)
+    : 60000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = SIA_REQUEST_TIMEOUT_MS,
+): Promise<globalThis.Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // ─── Token Cache ──────────────────────────────────────────────────────────────
 let cachedToken: string | null = null;
@@ -50,7 +69,7 @@ export async function getSiaToken(): Promise<string> {
 
   let response: globalThis.Response;
   try {
-    response = await fetch(tokenUrl, {
+    response = await fetchWithTimeout(tokenUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userid: SIA_USER_ID, pin: SIA_PIN }),
@@ -107,7 +126,7 @@ export async function siaFetch<T = any>(
 
   let response: globalThis.Response;
   try {
-    response = await fetch(url, {
+    response = await fetchWithTimeout(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -129,7 +148,7 @@ export async function siaFetch<T = any>(
 
       // Retry sekali dengan token baru
       const newToken = await getSiaToken();
-      const retryResponse = await fetch(url, {
+      const retryResponse = await fetchWithTimeout(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

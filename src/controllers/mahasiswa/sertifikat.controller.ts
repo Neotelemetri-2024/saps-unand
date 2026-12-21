@@ -179,8 +179,12 @@ export const downloadSertifikatMahasiswa = async (req: Request, res: Response): 
       return;
     }
     await sendCertificate(res, data, BigInt(req.user!.id));
-  } catch (error) {
+  } catch (error: any) {
     console.error('Error generating sertifikat mahasiswa:', error);
-    if (!res.headersSent) res.status(500).json({ success: false, message: 'Gagal generate sertifikat SAPS' });
+    if (!res.headersSent) {
+      const status = error?.status === 503 ? 503 : 500;
+      const message = status === 503 ? error.message : 'Gagal generate sertifikat SAPS';
+      res.status(status).json({ success: false, message });
+    }
   }
 };

@@ -621,14 +621,14 @@ export const deleteKategori = async (req: Request, res: Response) => {
         where: { id: kategoriId },
         data: { nama: softDeleteName(kategori.nama, kategoriId), deletedAt: new Date() },
       });
+    });
 
-      await logAudit({
-        entitas: 'matriks_poin',
-        entitasId: BigInt(kategoriId),
-        aksi: 'hapus_kategori',
-        statusLama: kategori.nama,
-        aktorId: BigInt(req.user!.id),
-      });
+    await logAudit({
+      entitas: 'matriks_poin',
+      entitasId: BigInt(kategoriId),
+      aksi: 'hapus_kategori',
+      statusLama: kategori.nama,
+      aktorId: BigInt(req.user!.id),
     });
 
     res.json({

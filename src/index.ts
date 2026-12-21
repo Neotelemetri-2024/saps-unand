@@ -2,6 +2,7 @@ import express, { Request, Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
+import jwt from 'jsonwebtoken';
 import dotenv from 'dotenv';
 import swaggerUi from 'swagger-ui-express';
 import YAML from 'yamljs';
@@ -27,6 +28,7 @@ import { getValidasiSertifikat } from './controllers/mahasiswa/sertifikat.contro
 import { linkedinCallback } from './controllers/mahasiswa/linkedin.controller';
 import { initializeFirebase } from './lib/fcm';
 import { initSiaScheduler } from './services/sia/siaScheduler.service';
+import { JWT_SECRET } from './middlewares/auth.middleware';
 
 dotenv.config();
 
@@ -49,16 +51,53 @@ app.use(cors({
   credentials: true
 }));
 
+const isProduction = process.env.NODE_ENV === 'production';
+const parsePositiveInt = (raw: string | undefined, fallback: number): number => {
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
+};
+
+const verifiedUserCache = new WeakMap<Request, string | null>();
+const getVerifiedUserId = (req: Request): string | null => {
+  if (verifiedUserCache.has(req)) {
+    return verifiedUserCache.get(req) ?? null;
+  }
+  const authHeader = req.headers.authorization;
+  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  let userId: string | null = null;
+  if (token) {
+    try {
+      const decoded = jwt.verify(token, JWT_SECRET) as { id?: string | number };
+      if (decoded?.id != null) userId = String(decoded.id);
+    } catch {
+      userId = null;
+    }
+  }
+  verifiedUserCache.set(req, userId);
+  return userId;
+};
+
+// User login dibatasi per akun (JWT terverifikasi) agar Wi-Fi kampus (1 IP NAT bersama)
+// tidak saling memblokir; request belum login memakai kuota IP terpisah.
+const userRateLimitMax = parsePositiveInt(process.env.RATE_LIMIT_USER_MAX, isProduction ? 500 : 2000);
+const ipRateLimitMax = parsePositiveInt(process.env.RATE_LIMIT_IP_MAX, isProduction ? 1000 : 2000);
+
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: process.env.NODE_ENV === 'production' ? 500 : 2000,
-  message: 'Too many requests from this IP, please try again after 15 minutes',
+  limit: (req) => (getVerifiedUserId(req) ? userRateLimitMax : ipRateLimitMax),
+  message: {
+    success: false,
+    message: 'Terlalu banyak permintaan. Silakan coba lagi setelah beberapa saat.',
+  },
   standardHeaders: true,
   legacyHeaders: false,
   validate: false,
+  skip: (req) => req.path === '/health',
   keyGenerator: (req) => {
+    const userId = getVerifiedUserId(req);
+    if (userId) return `user:${userId}`;
     const rawIp = req.ip || req.socket.remoteAddress || '127.0.0.1';
-    return rawIp.replace(/:\d+$/, '');
+    return `ip:${rawIp.replace(/:\d+$/, '')}`;
   },
 });
 app.use('/api/', limiter);

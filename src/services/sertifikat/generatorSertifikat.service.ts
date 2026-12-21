@@ -183,6 +183,47 @@ function systemChromePath() {
   return candidates.find(fs.existsSync);
 }
 
+const parsePositiveEnv = (raw: string | undefined, fallback: number): number => {
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
+};
+
+const PDF_MAX_CONCURRENCY = parsePositiveEnv(process.env.PDF_MAX_CONCURRENCY, 2);
+const PDF_MAX_QUEUE = parsePositiveEnv(process.env.PDF_MAX_QUEUE, 20);
+const PDF_RENDER_TIMEOUT_MS = parsePositiveEnv(process.env.PDF_RENDER_TIMEOUT_MS, 30000);
+
+let activePdfJobs = 0;
+const pdfWaitQueue: Array<() => void> = [];
+
+async function runWithPdfSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (activePdfJobs >= PDF_MAX_CONCURRENCY) {
+    if (pdfWaitQueue.length >= PDF_MAX_QUEUE) {
+      const err: Error & { status?: number } = new Error(
+        'Server sedang memproses banyak sertifikat. Silakan coba kembali beberapa saat lagi.',
+      );
+      err.status = 503;
+      throw err;
+    }
+    await new Promise<void>((resolve) => {
+      pdfWaitQueue.push(resolve);
+    });
+  } else {
+    activePdfJobs += 1;
+  }
+
+  try {
+    return await task();
+  } finally {
+    const next = pdfWaitQueue.shift();
+    if (next) {
+      // Serahkan slot langsung ke pengantre berikutnya agar tidak bisa diserobot request baru
+      next();
+    } else {
+      activePdfJobs -= 1;
+    }
+  }
+}
+
 export async function createSertifikatPdf(data: MahasiswaSertifikatData, validationUrl?: string): Promise<Buffer> {
   const pages = paginateAchievements(data);
   const qrDataUrl = validationUrl ? await QRCode.toDataURL(validationUrl, { margin: 1, width: 240 }) : undefined;
@@ -191,21 +232,39 @@ export async function createSertifikatPdf(data: MahasiswaSertifikatData, validat
     .reduce((sum, group) => sum + group.items.length, 0);
   if (renderedRows !== expectedRows) throw new Error('Pagination sertifikat kehilangan atau menduplikasi rincian capaian.');
 
-  const executablePath = systemChromePath();
-  const browser = await puppeteer.launch({
-    headless: true,
-    ...(executablePath ? { executablePath } : {}),
-    args: ['--no-sandbox', '--disable-setuid-sandbox'],
+  return runWithPdfSlot(async () => {
+    const executablePath = systemChromePath();
+    const browser = await puppeteer.launch({
+      headless: true,
+      ...(executablePath ? { executablePath } : {}),
+      args: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu',
+      ],
+      timeout: PDF_RENDER_TIMEOUT_MS,
+    });
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(PDF_RENDER_TIMEOUT_MS);
+      await page.setContent(renderCertificateHtml(data, pages, qrDataUrl), {
+        waitUntil: 'load',
+        timeout: PDF_RENDER_TIMEOUT_MS,
+      });
+      await page.evaluate(() => document.fonts.ready);
+      const actualRows = await page.$$eval('[data-achievement-row]', (rows: Element[]) => rows.length);
+      if (actualRows !== expectedRows) throw new Error('Template HTML kehilangan atau menduplikasi rincian capaian.');
+      const pdf = await page.pdf({
+        format: 'A4',
+        landscape: true,
+        printBackground: true,
+        preferCSSPageSize: true,
+        timeout: PDF_RENDER_TIMEOUT_MS,
+      });
+      return Buffer.from(pdf);
+    } finally {
+      await browser.close().catch(() => undefined);
+    }
   });
-  try {
-    const page = await browser.newPage();
-    await page.setContent(renderCertificateHtml(data, pages, qrDataUrl), { waitUntil: 'load' });
-    await page.evaluate(() => document.fonts.ready);
-    const actualRows = await page.$$eval('[data-achievement-row]', (rows: Element[]) => rows.length);
-    if (actualRows !== expectedRows) throw new Error('Template HTML kehilangan atau menduplikasi rincian capaian.');
-    const pdf = await page.pdf({ format: 'A4', landscape: true, printBackground: true, preferCSSPageSize: true });
-    return Buffer.from(pdf);
-  } finally {
-    await browser.close();
-  }
 }
