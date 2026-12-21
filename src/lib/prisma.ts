@@ -20,7 +20,6 @@ const adapter = new PrismaMariaDb({
   acquireTimeout: 15000,
   connectTimeout: 10000,
   socketTimeout: 30000,
-  queryTimeout: 30000,
   idleTimeout: 60,
   keepAliveDelay: 10000,
 })
