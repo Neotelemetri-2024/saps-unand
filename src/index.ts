@@ -27,6 +27,7 @@ import { getPublicCvOgPage, getPublicCvImage } from './controllers/mahasiswa/cv.
 import { getValidasiSertifikat } from './controllers/mahasiswa/sertifikat.controller';
 import { linkedinCallback } from './controllers/mahasiswa/linkedin.controller';
 import { initializeFirebase } from './lib/fcm';
+import { verifyDatabaseConnection } from './lib/prisma';
 import { initSiaScheduler } from './services/sia/siaScheduler.service';
 import { JWT_SECRET } from './middlewares/auth.middleware';
 
@@ -211,6 +212,9 @@ app.use((err: any, req: Request, res: Response, next: any) => {
 // ==================== START SERVER ====================
 app.listen(port, () => {
   console.log(`[server]: SAPS Backend API Server running on port ${port}`);
+
+  // Tes koneksi awal database (non-fatal, untuk memudahkan diagnosa di log startup)
+  void verifyDatabaseConnection();
 
   // Inisialisasi background scheduler untuk sinkronisasi otomatis SIA
   initSiaScheduler();
