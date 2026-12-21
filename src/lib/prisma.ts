@@ -28,6 +28,7 @@ const adapter = new PrismaMariaDb(
     socketTimeout: 30000,
     idleTimeout: 60,
     keepAliveDelay: 10000,
+    leakDetectionTimeout: 25000,
   },
   {
     onConnectionError: (err) => {

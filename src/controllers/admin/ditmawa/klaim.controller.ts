@@ -1,7 +1,7 @@
 import { Request, Response } from "express";
 import prisma from "../../../lib/prisma";
 import { z } from "zod";
-import { logAudit } from "../../../lib/auditLog";
+import { logAudit, logAuditBatch } from "../../../lib/auditLog";
 import { NotifikasiService } from '../../../services/notifikasi.service';
 import { buildSettlementDetails, resolveMatriksMahasiswa } from '../../../services/kurikulumResolver.service';
 
@@ -772,14 +772,14 @@ export const validasiKlaimBulk = async (
       }
     });
 
-    await Promise.all(
-      processedIds.map(id => logAudit({
+    await logAuditBatch(
+      processedIds.map((id) => ({
         entitas: "klaim_poin",
         entitasId: id,
         aksi: `validasi_bulk.${body.keputusan}`,
         statusBaru: body.keputusan,
         aktorId,
-      }))
+      })),
     );
 
     res.json({

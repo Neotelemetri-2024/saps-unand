@@ -1,7 +1,11 @@
 import { Request, Response, NextFunction } from 'express';
 import prisma from '../../lib/prisma';
 import { hitungProgresKurikulumMahasiswa } from '../mahasiswa/dashboard.controller';
-import { perolehanUntukKurikulum, resolveKurikulumMahasiswa } from '../../services/kurikulumResolver.service';
+import {
+  perolehanUntukKurikulum,
+  resolveKurikulumMahasiswa,
+  resolveKurikulumMahasiswaMap,
+} from '../../services/kurikulumResolver.service';
 
 // ==================== DASHBOARD DOSEN PA ====================
 
@@ -95,13 +99,10 @@ export const getDashboardDosen = async (req: Request, res: Response, next: NextF
     let perluPerhatianCount = 0;
     const kategoriPoinMap: Record<string, number> = {};
 
+    const kurikulumMap = await resolveKurikulumMahasiswaMap(mahasiswaBimbingan);
+
     for (const mhs of mahasiswaBimbingan) {
-      let kurikulumMhs = null;
-      try {
-        kurikulumMhs = await resolveKurikulumMahasiswa(mhs);
-      } catch {
-        kurikulumMhs = null;
-      }
+      const kurikulumMhs = kurikulumMap.get(String(mhs.userId)) || null;
       const poinKurikulum = kurikulumMhs ? perolehanUntukKurikulum(mhs.perolehanPoin, kurikulumMhs.id) : [];
       const prog = kurikulumMhs
         ? hitungProgresKurikulumMahasiswa(kurikulumMhs, poinKurikulum)
@@ -215,13 +216,10 @@ export const getDaftarMahasiswaBimbingan = async (req: Request, res: Response, n
       }
     });
 
-    const result = await Promise.all(mahasiswaBimbingan.map(async mhs => {
-      let kurikulumMhs = null;
-      try {
-        kurikulumMhs = await resolveKurikulumMahasiswa(mhs);
-      } catch {
-        kurikulumMhs = null;
-      }
+    const kurikulumMap = await resolveKurikulumMahasiswaMap(mahasiswaBimbingan);
+
+    const result = mahasiswaBimbingan.map(mhs => {
+      const kurikulumMhs = kurikulumMap.get(String(mhs.userId)) || null;
       const poinKurikulum = kurikulumMhs ? perolehanUntukKurikulum(mhs.perolehanPoin, kurikulumMhs.id) : [];
       const prog = kurikulumMhs
         ? hitungProgresKurikulumMahasiswa(kurikulumMhs, poinKurikulum)
@@ -245,7 +243,7 @@ export const getDaftarMahasiswaBimbingan = async (req: Request, res: Response, n
         statusKelulusan: prog.statusKelulusan,
         status: prog.isLulus ? 'lulus' : perluPerhatian ? 'perlu_perhatian' : 'baik'
       };
-    }));
+    });
 
     res.status(200).json({
       success: true,
@@ -434,14 +432,10 @@ export const getMahasiswaPerluPerhatian = async (req: Request, res: Response, ne
     });
 
     // Filter hanya mahasiswa yang belum lulus dan capaian target < 50%
+    const kurikulumMap = await resolveKurikulumMahasiswaMap(mahasiswaBimbingan);
     const result = [];
     for (const mhs of mahasiswaBimbingan) {
-      let kurikulumMhs = null;
-      try {
-        kurikulumMhs = await resolveKurikulumMahasiswa(mhs);
-      } catch {
-        kurikulumMhs = allKurikulumAktif[0] || null;
-      }
+      const kurikulumMhs = kurikulumMap.get(String(mhs.userId)) || allKurikulumAktif[0] || null;
       const poinKurikulum = kurikulumMhs ? perolehanUntukKurikulum(mhs.perolehanPoin, kurikulumMhs.id) : [];
       const prog = kurikulumMhs
         ? hitungProgresKurikulumMahasiswa(kurikulumMhs, poinKurikulum)

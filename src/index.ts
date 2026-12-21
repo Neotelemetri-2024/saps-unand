@@ -27,8 +27,8 @@ import { getPublicCvOgPage, getPublicCvImage } from './controllers/mahasiswa/cv.
 import { getValidasiSertifikat } from './controllers/mahasiswa/sertifikat.controller';
 import { linkedinCallback } from './controllers/mahasiswa/linkedin.controller';
 import { initializeFirebase } from './lib/fcm';
-import { verifyDatabaseConnection } from './lib/prisma';
-import { initSiaScheduler } from './services/sia/siaScheduler.service';
+import prisma, { verifyDatabaseConnection } from './lib/prisma';
+import { initSiaScheduler, stopSiaScheduler } from './services/sia/siaScheduler.service';
 import { JWT_SECRET } from './middlewares/auth.middleware';
 
 dotenv.config();
@@ -210,7 +210,7 @@ app.use((err: any, req: Request, res: Response, next: any) => {
 });
 
 // ==================== START SERVER ====================
-app.listen(port, () => {
+const server = app.listen(port, () => {
   console.log(`[server]: SAPS Backend API Server running on port ${port}`);
 
   // Tes koneksi awal database (non-fatal, untuk memudahkan diagnosa di log startup)
@@ -219,4 +219,35 @@ app.listen(port, () => {
   // Inisialisasi background scheduler untuk sinkronisasi otomatis SIA
   initSiaScheduler();
 });
+
+// ==================== GRACEFUL SHUTDOWN ====================
+let isShuttingDown = false;
+const gracefulShutdown = (signal: string) => {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  console.log(`[server]: Menerima ${signal}, menutup server dan pool database dengan aman...`);
+
+  stopSiaScheduler();
+
+  const forceExitTimer = setTimeout(() => {
+    console.error('[server]: Graceful shutdown melewati batas 10 detik, keluar paksa.');
+    process.exit(1);
+  }, 10000);
+  forceExitTimer.unref();
+
+  server.close(async () => {
+    try {
+      await prisma.$disconnect();
+      console.log('[server]: Pool database berhasil ditutup.');
+    } catch (err) {
+      console.error('[server]: Gagal menutup pool database:', err);
+    } finally {
+      clearTimeout(forceExitTimer);
+      process.exit(0);
+    }
+  });
+};
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 

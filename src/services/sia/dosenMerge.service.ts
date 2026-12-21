@@ -1,6 +1,4 @@
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
+import prisma from '../../lib/prisma';
 
 export const autoMergeDuplicateDosen = async () => {
   console.log('[AutoMerge] 🔍 Memulai pengecekan duplikasi akun Dosen (SSO vs SIA)...');
@@ -23,6 +21,18 @@ export const autoMergeDuplicateDosen = async () => {
       }
     });
 
+    // Ambil daftar akun Dummy SIA sekali di luar loop (menghindari query N+1)
+    const allDummyDosen = await prisma.user.findMany({
+      where: {
+        peran: 'dosen',
+        email: { endsWith: '@dosen.unand.ac.id' },
+      },
+      include: {
+        dosen: true
+      }
+    });
+    const mergedDummyIds = new Set<bigint>();
+
     for (const ssoUser of ssoDosenList) {
       // Jika sudah punya mahasiswa bimbingan, abaikan (sudah aman)
       if (ssoUser.dosen?.mahasiswaBimbingan && ssoUser.dosen.mahasiswaBimbingan.length > 0) {
@@ -38,19 +48,9 @@ export const autoMergeDuplicateDosen = async () => {
         
       if (nameParts.length === 0) continue; // Nama terlalu pendek, lewati demi keamanan
 
-      // Cari akun Dummy SIA (email @dosen.unand.ac.id)
-      const allDummyDosen = await prisma.user.findMany({
-        where: {
-          peran: 'dosen',
-          email: { endsWith: '@dosen.unand.ac.id' },
-        },
-        include: {
-          dosen: true
-        }
-      });
-
       // Filter manual di memori agar lebih akurat (Semua 'kata' dari SSO harus ada di nama Dummy)
       const dummyCandidates = allDummyDosen.filter(dummy => {
+        if (mergedDummyIds.has(dummy.id)) return false;
         const dummyNameLower = dummy.nama.toLowerCase();
         // Setiap kata kunci dari nama SSO harus ditemukan di nama Dummy
         return nameParts.every(part => dummyNameLower.includes(part));
@@ -87,6 +87,7 @@ export const autoMergeDuplicateDosen = async () => {
           await prisma.dosen.delete({ where: { userId: dummyUser.id } });
         }
         await prisma.user.delete({ where: { id: dummyUser.id } });
+        mergedDummyIds.add(dummyUser.id);
         
         console.log(`[AutoMerge] ✅ Berhasil menggabungkan akun & memindahkan mahasiswa ke ${ssoUser.email}`);
       } else if (dummyCandidates.length > 1) {
